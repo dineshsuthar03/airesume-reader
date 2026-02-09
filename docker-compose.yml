@@ -1,0 +1,160 @@
+# Docker Compose Configuration
+# AI Resume Reader + LangChain Interview Project
+# Single nginx handles ALL subdomain routing
+
+version: '3.8'
+
+services:
+  # ============================================
+  # AI RESUME READER
+  # ============================================
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: resume-reader-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - ENV=development
+      - DEBUG=True
+      - DATABASE_URL=sqlite:///./resume_reader.db
+      - SECRET_KEY=dev-secret-key-change-this
+      - BACKEND_URL=http://localhost:8000
+      - FRONTEND_URL=http://localhost:3000
+    volumes:
+      - ./backend:/app
+      - backend_logs:/app/logs
+      - backend_uploads:/app/uploads
+      - backend_db:/app/database
+    networks:
+      - shared-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/api/v1/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Frontend React App
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: resume-reader-frontend
+    ports:
+      - "3000:80"
+    environment:
+      - VITE_API_URL=http://localhost:8000/api/v1
+    depends_on:
+      - backend
+    networks:
+      - shared-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # ============================================
+  # LANGCHAIN INTERVIEW PROJECT
+  # ============================================
+
+  # LangChain Backend (FastAPI)
+  langchain-backend:
+    build:
+      context: ../langchain-interview-project
+      dockerfile: Dockerfile
+    container_name: langchain-backend
+    ports:
+      - "8001:8000"
+    env_file:
+      - ../langchain-interview-project/.env
+    networks:
+      - shared-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # LangChain Frontend (Nginx serving index.html)
+  langchain-frontend:
+    build:
+      context: ../langchain-interview-project/frontend
+      dockerfile: Dockerfile
+    container_name: langchain-frontend
+    ports:
+      - "3001:80"
+    depends_on:
+      - langchain-backend
+    networks:
+      - shared-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # ============================================
+  # SHARED NGINX (routes ALL subdomains)
+  # ============================================
+
+  nginx:
+    image: nginx:alpine
+    container_name: shared-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
+      - ./nginx/ssl:/etc/nginx/ssl
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      - backend
+      - frontend
+      - langchain-backend
+      - langchain-frontend
+    networks:
+      - shared-network
+    restart: unless-stopped
+
+networks:
+  shared-network:
+    driver: bridge
+
+volumes:
+  backend_logs:
+  backend_uploads:
+  backend_db:
+
+# ============================================
+# COMMANDS
+# ============================================
+#
+# Start everything:
+#   docker-compose up -d --build
+#
+# Start only resume reader:
+#   docker-compose up -d backend frontend nginx
+#
+# Start only langchain:
+#   docker-compose up -d langchain-backend langchain-frontend nginx
+#
+# View logs:
+#   docker-compose logs -f langchain-backend
+#
+# Rebuild specific service:
+#   docker-compose up -d --build langchain-backend
+#
+# Stop everything:
+#   docker-compose down
